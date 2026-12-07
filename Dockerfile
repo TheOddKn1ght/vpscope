@@ -2,8 +2,8 @@ FROM rust:1.94-alpine@sha256:77237dd363a0b127bb5ef532c2d64c0deb380b738e43a9c4bda
 WORKDIR /build
 RUN apk add --no-cache musl-dev
 COPY Cargo.toml Cargo.lock ./
-RUN cargo fetch --locked
 COPY src/ src/
+RUN cargo fetch --locked
 ARG REVISION=development
 ENV VPSCOPE_REVISION=$REVISION
 RUN cargo test --offline --locked && cargo build --release --offline --locked
