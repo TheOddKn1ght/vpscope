@@ -1,0 +1,15 @@
+[Unit]
+Description=VPScope host collector (%i)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/vpscope %i
+TimeoutStartSec=2min
+Environment=LC_ALL=C
+UMask=0022
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/vpscope/snapshots
+RestrictAddressFamilies=AF_UNIX

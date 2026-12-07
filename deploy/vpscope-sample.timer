@@ -1,0 +1,11 @@
+[Unit]
+Description=Sample VPScope host metrics every 30 seconds
+
+[Timer]
+Unit=vpscope-collect@sample.service
+OnBootSec=5s
+OnUnitActiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

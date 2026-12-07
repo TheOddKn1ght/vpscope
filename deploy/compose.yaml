@@ -1,0 +1,29 @@
+services:
+  bot:
+    image: ${VPSCOPE_IMAGE:?select a built release}
+    pull_policy: never
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 40
+    mem_limit: 96m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=2m,mode=1777
+    volumes:
+      - /etc/vpscope/credentials:/run/vpscope/credentials:ro
+      - /var/lib/vpscope/snapshots:/var/lib/vpscope/snapshots:ro
+      - /var/lib/vpscope/update-request:/run/vpscope/update-request:rw
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/vpscope", "health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 60s

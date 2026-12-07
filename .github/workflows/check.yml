@@ -1,0 +1,19 @@
+name: Linux deployment
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: shellcheck deploy/install deploy/release tests/linux-smoke
+      - run: tests/linux-smoke
+      - if: failure()
+        run: |
+          sudo journalctl -u vpscope-update.service -u 'vpscope-collect@*' --no-pager -n 60
+          docker ps -a --filter label=com.docker.compose.project=vpscope

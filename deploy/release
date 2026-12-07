@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo=/opt/vpscope
+etc=/etc/vpscope
+state=/var/lib/vpscope
+bin=/usr/local/libexec/vpscope
+stage=
+cid=
+prior=
+switching=0
+
+status() {
+    local msg
+    msg="$(date -u '+%Y-%m-%d %H:%MZ') · $1"
+    printf '%s\n' "$msg" > "$state/snapshots/release.new"
+    chmod 0644 "$state/snapshots/release.new"
+    mv -f "$state/snapshots/release.new" "$state/snapshots/release.txt"
+    echo "$msg"
+}
+
+activate() {
+    VPSCOPE_IMAGE="vpscope:$1" docker compose --project-name vpscope -f "$etc/compose.yaml" up -d --wait --wait-timeout 160
+}
+
+finish() {
+    local rc=$?
+    trap - EXIT INT TERM
+    set +e
+    if [[ -n $cid ]]; then docker rm "$cid" >/dev/null; fi
+    if [[ -n $stage ]]; then rm -f -- "$stage"; fi
+    if (( rc != 0 )); then
+        if (( switching )) && [[ -n $prior ]]; then
+            if activate "$prior"; then
+                status "Update failed; restored ${prior:0:12}"
+            else
+                status "Update failed; rollback needs attention"
+            fi
+        else
+            status "Release failed; see vpscope-update.service journal"
+        fi
+    fi
+    exit "$rc"
+}
+
+[[ $(id -u) == 0 ]] || { echo "Run as root." >&2; exit 1; }
+exec 9>/run/lock/vpscope-release.lock
+flock -w 120 9
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+[[ ! -f $state/active ]] || read -r prior < "$state/active"
+origin=$(git -C "$repo" remote get-url origin)
+[[ $origin == "$(cat "$etc/upstream")" ]] || { echo "Upstream URL changed." >&2; exit 1; }
+case "${1:-}" in
+  install)
+    if [[ -n $prior ]]; then candidate=$prior; else candidate=$(git -C "$repo" rev-parse HEAD); fi
+    ;;
+  update)
+    status "Checking origin/main"
+    git -C "$repo" fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+    candidate=$(git -C "$repo" rev-parse 'refs/remotes/origin/main^{commit}')
+    [[ -z $prior ]] || git -C "$repo" merge-base --is-ancestor "$prior" "$candidate"
+    ;;
+  *) echo "usage: vpscope-release {install|update}" >&2; exit 2 ;;
+esac
+if [[ $candidate == "$prior" && ${1:-} == update && -x $bin ]]; then
+    # Reconcile a release interrupted between Compose activation and the state write.
+    if [[ $("$bin" version) == "$candidate" ]]; then
+        activate "$candidate"
+        status "Current · ${candidate:0:12}"
+        exit 0
+    fi
+fi
+status "Building ${candidate:0:12}"
+git -C "$repo" archive "$candidate" Dockerfile Cargo.lock Cargo.toml src |
+    docker build --build-arg "REVISION=$candidate" -t "vpscope:$candidate" -
+cid=$(docker create "vpscope:$candidate")
+stage=$(mktemp /usr/local/libexec/.vpscope.XXXXXXXX)
+docker cp "$cid:/usr/local/bin/vpscope" "$stage"
+docker rm "$cid" >/dev/null
+cid=
+chmod 0755 "$stage"
+[[ $("$stage" version) == "$candidate" ]]
+status "Starting ${candidate:0:12}"
+switching=1
+activate "$candidate"
+printf '%s\n' "$candidate" > "$state/active.new"
+mv -f "$stage" "$bin"
+stage=
+mv -f "$state/active.new" "$state/active"
+switching=0
+status "Installed · ${candidate:0:12}"

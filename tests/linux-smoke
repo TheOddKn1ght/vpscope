@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Installs services on an ephemeral GitHub-hosted runner.
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ! -e /opt/vpscope ]]
+tmp=$(mktemp -d)
+upstream=$tmp/upstream
+author=$tmp/author
+git init -q --bare --initial-branch=main "$upstream"
+git clone -q --no-local "$PWD" "$author"
+git -C "$author" config user.email smoke@example.invalid
+git -C "$author" config user.name 'VPScope CI'
+git -C "$author" remote set-url origin "$upstream"
+git -C "$author" push -q origin HEAD:main
+sudo git -c safe.directory="$upstream" clone -q "$upstream" /opt/vpscope
+# Upload later revisions from the unprivileged author checkout.
+sudo git config --system --add safe.directory "$upstream"
+
+gateway=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=api.telegram.org' \
+    -addext 'subjectAltName=DNS:api.telegram.org' -keyout "$tmp/tls.key" -out "$tmp/tls.crt" 2>/dev/null
+echo '[]' > "$tmp/updates.json"
+touch "$tmp/responses"
+sudo python3 tests/telegram.py "$tmp" "$gateway" &
+fixture=$!
+trap 'sudo kill "$fixture" 2>/dev/null || true' EXIT
+
+sudo tee -a /opt/vpscope/deploy/compose.yaml >/dev/null <<YAML
+    extra_hosts:
+      - "api.telegram.org:$gateway"
+    environment:
+      CURL_CA_BUNDLE: /run/vpscope/credentials/test-ca
+YAML
+sudo install -d /etc/vpscope/credentials
+sudo install -m 0644 "$tmp/tls.crt" /etc/vpscope/credentials/test-ca
+echo '123:synthetic' | sudo tee /etc/vpscope/credentials/token >/dev/null
+echo '17' | sudo tee /etc/vpscope/credentials/owner >/dev/null
+sudo /opt/vpscope/deploy/install
+
+sample=/var/lib/vpscope/snapshots
+sleep 1
+sudo systemctl start vpscope-collect@sample.service
+sudo jq -e '.cpu.cpu.busy >= 0 and .memory.total > 0 and .disk.available > 0 and (.net | length > 0)' "$sample/host.json"
+sudo jq -e 'has("ssh") and has("jails")' "$sample/security.json"
+poll() {
+    local attempt
+    for ((attempt=0; attempt<100; attempt++)); do
+        if "$@"; then return 0; fi
+        sleep 2
+    done
+    return 1
+}
+write_updates() {
+    printf '%s\n' "$1" > "$tmp/queue.tmp"
+    mv "$tmp/queue.tmp" "$tmp/updates.json"
+}
+write_updates '[
+ {"update_id":1,"message":{"chat":{"id":99,"type":"private"},"from":{"id":99},"text":"/status"}},
+ {"update_id":2,"message":{"chat":{"id":17,"type":"private"},"from":{"id":17},"text":"/status"}},
+ {"update_id":3,"message":{"chat":{"id":17,"type":"private"},"from":{"id":17},"text":"/ssh"}},
+ {"update_id":4,"message":{"chat":{"id":17,"type":"private"},"from":{"id":17},"text":"/jails"}},
+ {"update_id":5,"message":{"chat":{"id":17,"type":"private"},"from":{"id":17},"text":"/update"}}]'
+has_responses() { [[ $(wc -l < "$tmp/responses") -ge 4 ]]; }
+poll has_responses
+jq -se 'length == 4 and all(.[]; .chat_id == 17) and (.[0].text | contains("Root filesystem")) and (.[1].text | contains("SSH")) and (.[2].text | contains("Fail2ban")) and (.[3].reply_markup | tostring | contains("apply"))' "$tmp/responses"
+
+git -C "$author" commit -q --allow-empty -m 'Exercise a fast-forward update'
+git -C "$author" push -q origin HEAD:main
+good=$(git -C "$author" rev-parse HEAD)
+write_updates '[{"update_id":6,"callback_query":{"id":"fixture","data":"apply","from":{"id":17},"message":{"chat":{"id":17,"type":"private"},"message_id":55}}}]'
+is_current() { [[ $(sudo cat /var/lib/vpscope/active) == "$good" ]]; }
+poll is_current
+[[ $(/usr/local/libexec/vpscope version) == "$good" ]]
+git -C "$author" switch -q -c broken
+echo 'ENTRYPOINT ["/bin/false"]' >> "$author/Dockerfile"
+git -C "$author" commit -qam 'Exercise unhealthy release rollback'
+git -C "$author" push -q origin HEAD:main
+if sudo systemctl start vpscope-update.service; then echo 'Expected unhealthy release to fail.' >&2; exit 1; fi
+sudo rg -q "restored ${good:0:12}" "$sample/release.txt"
+is_current
+running=$(docker ps -q --filter label=com.docker.compose.project=vpscope)
+[[ $(docker inspect --format '{{.Config.Image}} {{.State.Health.Status}}' "$running") == "vpscope:$good healthy" ]]

@@ -1,0 +1,11 @@
+[Unit]
+Description=Update VPScope from the configured upstream
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vpscope-release update
+Environment=GIT_TERMINAL_PROMPT=0
+TimeoutStartSec=30min

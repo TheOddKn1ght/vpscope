@@ -1,0 +1,11 @@
+[Unit]
+Description=Check upstream for a VPScope release daily
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=30min
+Persistent=true
+Unit=vpscope-update.service
+
+[Install]
+WantedBy=timers.target

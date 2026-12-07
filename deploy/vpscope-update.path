@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for owner-requested VPScope updates
+
+[Path]
+PathChanged=/var/lib/vpscope/update-request
+Unit=vpscope-update.service
+
+[Install]
+WantedBy=multi-user.target

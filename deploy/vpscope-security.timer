@@ -1,0 +1,11 @@
+[Unit]
+Description=Collect VPScope SSH and Fail2ban statistics every five minutes
+
+[Timer]
+Unit=vpscope-collect@security.service
+OnBootSec=10s
+OnUnitActiveSec=5min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

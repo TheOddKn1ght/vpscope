@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo=/opt/vpscope
+etc=/etc/vpscope
+state=/var/lib/vpscope
+[[ $(id -u) == 0 && $(uname -s) == Linux ]] || { echo "Run as root on a Linux systemd host." >&2; exit 1; }
+[[ $(git -C "$repo" rev-parse --show-toplevel) == "$repo" ]] || { echo "Clone the repository into $repo." >&2; exit 1; }
+[[ $(stat -c %u "$repo") == 0 && $(stat -c %u "$repo/.git") == 0 ]] || { echo "Use a root-owned checkout." >&2; exit 1; }
+docker compose version >/dev/null
+docker info >/dev/null
+install -d -m 0700 "$etc" "$state"
+install -d -m 0750 -o 0 -g 65532 "$etc/credentials"
+install -d -m 0755 "$state/snapshots" /usr/local/libexec
+if [[ ! -s $etc/credentials/token ]]; then
+    read -r -s -p 'Telegram bot token: ' token </dev/tty
+    echo
+    [[ $token =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || { echo "Invalid token format." >&2; exit 1; }
+    install -m 0640 -o 0 -g 65532 /dev/null "$etc/credentials/token"
+    printf '%s\n' "$token" > "$etc/credentials/token"
+    unset token
+fi
+if [[ ! -s $etc/credentials/owner ]]; then
+    read -r -p 'Your numeric Telegram user ID: ' owner </dev/tty
+    [[ $owner =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive numeric ID." >&2; exit 1; }
+    install -m 0640 -o 0 -g 65532 /dev/null "$etc/credentials/owner"
+    printf '%s\n' "$owner" > "$etc/credentials/owner"
+fi
+chown 0:65532 "$etc"/credentials/{owner,token}
+chmod 0640 "$etc"/credentials/{owner,token}
+if [[ ! -f $state/update-request ]]; then
+    install -m 0660 -o 0 -g 65532 /dev/null "$state/update-request"
+fi
+if [[ ! -f $etc/upstream ]]; then
+    git -C "$repo" remote get-url origin > "$etc/upstream"
+fi
+install -m 0644 "$repo/deploy/compose.yaml" "$etc/compose.yaml"
+install -m 0755 "$repo/deploy/release" /usr/local/sbin/vpscope-release
+install -m 0644 "$repo"/deploy/vpscope-*.{service,timer,path} /etc/systemd/system/
+systemctl daemon-reload
+/usr/local/sbin/vpscope-release install
+systemctl enable --now vpscope-sample.timer vpscope-security.timer vpscope-update.path
+systemctl start vpscope-collect@sample.service vpscope-collect@security.service
+echo 'VPScope is ready. Open your bot and send /status.'
