@@ -112,7 +112,8 @@ fn event(update: &Value, owner: i64) -> Option<Event<'_>> {
         .split('@')
         .next()?;
     let page = match cmd {
-        "/start" | "/status" | "/help" => "home",
+        "/start" | "/menu" | "/help" => "menu",
+        "/status" => "home",
         "/cpu" => "compute",
         "/io" => "storage",
         "/ssh" => "ssh",
@@ -127,27 +128,81 @@ fn event(update: &Value, owner: i64) -> Option<Event<'_>> {
         callback: None,
     })
 }
-fn dispatch(api: &Telegram, dir: &Path, owner: i64, update: &Value) -> Result<()> {
-    let Some(event) = event(update, owner) else {
-        return Ok(());
-    };
+fn dispatch(api: &Telegram, dir: &Path, owner: i64, event: Event<'_>) -> Result<()> {
     if let Some(id) = event.callback {
         let _ = api.call("answerCallbackQuery", json!({"callback_query_id":id}));
+    }
+    let mut body = json!({"chat_id":owner, "reply_markup":dashboard::keyboard(event.page)});
+    if let Some(id) = event.edit {
+        body["message_id"] = json!(id);
+    }
+    let editing = event.edit.is_some();
+    if event.page == "menu" {
+        let mut rich = body.clone();
+        rich["rich_message"] = json!({"html":dashboard::menu(dir)});
+        let method = if editing {
+            "editMessageText"
+        } else {
+            "sendRichMessage"
+        };
+        match api.call(method, rich) {
+            Ok(_) => return Ok(()),
+            Err(e)
+                if e.downcast_ref::<ApiError>()
+                    .is_some_and(|a| matches!(a.code, 400 | 404) && !a.unchanged) =>
+            {
+                eprintln!("Telegram declined rich formatting; sending the compact menu");
+            }
+            Err(e) => return Err(e),
+        }
     }
     let mut text = dashboard::render(event.page, dir);
     if event.page == "apply" && fs::write("/run/vpscope/update-request", now().to_string()).is_err()
     {
         text = "Update request failed. Check vpscope-update.path and the request file mount on the VPS.".into();
     }
-    let mut body = json!({"chat_id":owner,"text":text,"parse_mode":"HTML","reply_markup":dashboard::keyboard(event.page)});
-    let method = if let Some(id) = event.edit {
-        body["message_id"] = json!(id);
-        "editMessageText"
-    } else {
-        "sendMessage"
-    };
-    api.call(method, body)?;
+    body["text"] = json!(text);
+    body["parse_mode"] = json!("HTML");
+    api.call(
+        if editing {
+            "editMessageText"
+        } else {
+            "sendMessage"
+        },
+        body,
+    )?;
     Ok(())
+}
+
+fn configure_menu(api: &Telegram, owner: i64) -> Result<()> {
+    let commands = [
+        ("menu", "🛰 Open the dashboard"),
+        ("status", "📊 Host overview"),
+        ("cpu", "🧠 CPU and memory trends"),
+        ("io", "💾 Disk and network"),
+        ("ssh", "🔑 SSH logins"),
+        ("jails", "🛡 Fail2ban jails"),
+        ("version", "📦 Releases"),
+        ("update", "Check for an upstream update"),
+    ]
+    .map(|(command, description)| json!({ "command":command,"description":description }));
+    api.call(
+        "setMyCommands",
+        json!({"scope":{"type":"chat","chat_id":owner},"commands":commands}),
+    )?;
+    api.call(
+        "setChatMenuButton",
+        json!({"chat_id":owner, "menu_button":{"type":"commands"}}),
+    )?;
+    Ok(())
+}
+
+fn register_menu(api: &Telegram, owner: i64) -> bool {
+    if let Err(e) = configure_menu(api, owner) {
+        eprintln!("Could not register the chat menu: {e}");
+        return false;
+    }
+    true
 }
 
 pub fn run(dir: &Path) -> Result<()> {
@@ -170,20 +225,7 @@ pub fn run(dir: &Path) -> Result<()> {
     }
     let api = Telegram { token };
     api.call("getMe", json!({}))?;
-    let commands = [
-        ("status", "Host overview"),
-        ("cpu", "CPU and memory trends"),
-        ("io", "Disk and network"),
-        ("ssh", "SSH authentication activity"),
-        ("jails", "Fail2ban jails"),
-        ("version", "Release status"),
-        ("update", "Check for an upstream update"),
-    ]
-    .map(|(command, description)| json!({ "command":command,"description":description }));
-    let _ = api.call(
-        "setMyCommands",
-        json!({"scope":{"type":"chat","chat_id":owner},"commands":commands}),
-    );
+    let mut menu_ready = register_menu(&api, owner);
     let mut offset = 0i64;
     let mut backoff = 1u64;
     loop {
@@ -198,15 +240,20 @@ pub fn run(dir: &Path) -> Result<()> {
                 let id = row["update_id"]
                     .as_i64()
                     .ok_or("missing Telegram update ID")?;
-                if let Err(e) = dispatch(&api, dir, owner, row) {
-                    if !e
-                        .downcast_ref::<ApiError>()
-                        .is_some_and(|a| matches!(a.code, 400 | 403))
-                    {
-                        return Err(e);
+                if let Some(action) = event(row, owner) {
+                    if !menu_ready {
+                        menu_ready = register_menu(&api, owner);
                     }
-                    if !e.downcast_ref::<ApiError>().is_some_and(|a| a.unchanged) {
-                        eprintln!("Telegram declined one response: {e}");
+                    if let Err(e) = dispatch(&api, dir, owner, action) {
+                        if !e
+                            .downcast_ref::<ApiError>()
+                            .is_some_and(|a| matches!(a.code, 400 | 403))
+                        {
+                            return Err(e);
+                        }
+                        if !e.downcast_ref::<ApiError>().is_some_and(|a| a.unchanged) {
+                            eprintln!("Telegram declined one response: {e}");
+                        }
                     }
                 }
                 offset = id + 1;

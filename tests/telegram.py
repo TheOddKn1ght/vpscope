@@ -27,9 +27,11 @@ class Handler(BaseHTTPRequestHandler):
                 acknowledged = max(acknowledged, body.get("offset", 0))
                 queue = json.loads((state / "updates.json").read_text())
                 result = [row for row in queue if row["update_id"] >= acknowledged]
-        elif method in ("sendMessage", "editMessageText"):
+        elif method in ("setMyCommands", "setChatMenuButton"):
+            (state / method).write_text(json.dumps(body))
+        elif method in ("sendMessage", "sendRichMessage", "editMessageText"):
             with lock, (state / "responses").open("a") as out:
-                out.write(json.dumps(body) + "\n")
+                out.write(json.dumps({"method": method, **body}) + "\n")
             result = {"message_id": 55}
         data = json.dumps({"ok": True, "result": result}).encode()
         self.send_response(200)

@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use std::fmt::Write as _;
 use std::path::Path;
 
-pub const PAGES: [&str; 8] = [
-    "home", "compute", "storage", "ssh", "jails", "release", "confirm", "apply",
+pub const PAGES: [&str; 9] = [
+    "menu", "home", "compute", "storage", "ssh", "jails", "release", "confirm", "apply",
 ];
 
 fn escape(s: &str) -> String {
@@ -73,42 +73,135 @@ fn spark(values: impl Iterator<Item = Option<u64>>) -> String {
 fn button(label: &str, data: &str) -> Value {
     json!({"text":label,"callback_data":data})
 }
+fn styled_button(label: &str, data: &str, style: &str) -> Value {
+    json!({"text":label, "callback_data":data, "style":style})
+}
+
 pub fn keyboard(page: &str) -> Value {
-    let mut rows = vec![
-        vec![
-            button("◈ Overview", "home"),
-            button("▦ Compute", "compute"),
-            button("⇅ I/O", "storage"),
-        ],
-        vec![
-            button("⚿ SSH", "ssh"),
-            button("⛨ Fail2ban", "jails"),
-            button("↑ Release", "release"),
-        ],
-    ];
-    rows.push(match page {
+    let compute = || button("🧠 CPU & RAM", "compute");
+    let storage = || button("💾 Disk & network", "storage");
+    let ssh = || button("🔑 SSH logins", "ssh");
+    let jails = || button("🛡 Fail2ban", "jails");
+    let refresh = |data: &str| button("↻ Refresh", data);
+    let menu = || button("‹ Main menu", "menu");
+    let nav = || vec![menu(), refresh(page)];
+    let rows = match page {
         "confirm" => vec![
-            button("Update from main", "apply"),
-            button("Cancel", "release"),
+            vec![styled_button("Install from main", "apply", "success")],
+            vec![menu(), button("Cancel", "release")],
         ],
         "release" | "apply" => vec![
-            button("↻ Refresh", "release"),
-            button("Check for update…", "confirm"),
+            vec![styled_button("Check for update…", "confirm", "primary")],
+            vec![menu(), refresh("release")],
         ],
-        _ => vec![button("↻ Refresh", page)],
-    });
+        "home" => vec![vec![compute(), storage()], nav()],
+        "compute" => vec![vec![storage()], nav()],
+        "storage" => vec![vec![compute()], nav()],
+        "ssh" => vec![vec![jails()], nav()],
+        "jails" => vec![vec![ssh()], nav()],
+        _ => vec![
+            vec![styled_button("📊 Host overview", "home", "primary")],
+            vec![compute(), storage()],
+            vec![ssh(), jails()],
+            vec![button("📦 Releases", "release"), refresh("menu")],
+        ],
+    };
     json!({"inline_keyboard":rows})
 }
 fn head(icon: &str, title: &str) -> String {
     format!("{icon} <b>{title}</b>\n")
 }
 
+pub fn menu(dir: &Path) -> String {
+    let host = read_json::<Sample>(&dir.join("host.json")).ok();
+    let security = read_json::<Security>(&dir.join("security.json")).ok();
+    menu_card(host.as_ref(), security.as_ref())
+}
+
+fn menu_card(host: Option<&Sample>, security: Option<&Security>) -> String {
+    let mut html = String::from("<h2>🛰 VPScope</h2>");
+    if let Some(s) = host {
+        write!(
+            html,
+            "<p><b>{}</b> · {} vCPU · up {}</p>",
+            escape(&s.host),
+            s.cores(),
+            age(s.uptime as u64)
+        )
+        .unwrap();
+        let cpu = s
+            .cpu
+            .get("cpu")
+            .map(|c| meter(c.busy))
+            .unwrap_or_else(|| "Sampling…".into());
+        let disk = s
+            .disk
+            .as_ref()
+            .map(|d| meter(d.percent))
+            .unwrap_or_else(|| "Unavailable".into());
+        let ram = meter(s.memory.percent());
+        html.push_str("<table striped compact><tr><th>Resource</th><th>In use</th></tr>");
+        for (resource, value) in [("CPU", cpu), ("RAM", ram), ("Root disk", disk)] {
+            write!(html, "<tr><td>{resource}</td><td>{value}</td></tr>").unwrap();
+        }
+        write!(html, "</table><footer>{}</footer>", stamp(s.at, 100)).unwrap();
+        let history = &s.history[s.history.len().saturating_sub(20)..];
+        if let Some(first) = history.first().filter(|_| history.len() >= 2) {
+            write!(html, "<details><summary>📈 Trends · last {}</summary><pre>CPU  {}\nRAM  {}</pre></details>",
+                age(s.at.saturating_sub(first.at)), spark(history.iter().map(|p| p.cpu)), spark(history.iter().map(|p| Some(p.memory)))).unwrap();
+        }
+    } else {
+        html.push_str("<p>Waiting for the first host sample.</p>");
+    }
+    html.push_str("<details><summary>🛡 Security snapshot</summary>");
+    if let Some(s) = security {
+        match &s.ssh {
+            Ok(ssh) => {
+                let window = if ssh.capped {
+                    "latest 10,000 entries within 24h"
+                } else {
+                    "last 24h"
+                };
+                write!(
+                    html,
+                    "<p><b>SSH</b> · {} accepted · {} failed ({window})</p>",
+                    ssh.accepted, ssh.failed
+                )
+                .unwrap();
+            }
+            Err(_) => html.push_str("<p><b>SSH</b> · unavailable</p>"),
+        }
+        match &s.jails {
+            Ok(jails) => {
+                let active: u64 = jails.values().flatten().map(|j| j.active).sum();
+                let seen = jails.values().flatten().count();
+                if seen == jails.len() {
+                    write!(html, "<p><b>Fail2ban</b> · {active} active jail bans</p>").unwrap();
+                } else {
+                    write!(
+                        html,
+                        "<p><b>Fail2ban</b> · {active} known bans · {seen}/{} jails reporting</p>",
+                        jails.len()
+                    )
+                    .unwrap();
+                }
+            }
+            Err(_) => html.push_str("<p><b>Fail2ban</b> · unavailable</p>"),
+        }
+        write!(html, "<footer>{}</footer>", stamp(s.at, 450)).unwrap();
+    } else {
+        html.push_str("<p>Waiting for the security collector.</p>");
+    }
+    html.push_str("</details>");
+    html
+}
+
 fn host_page(page: &str, s: &Sample) -> String {
     let cpu = s.cpu.get("cpu");
     let mut out = match page {
-        "compute" => head("▦", "Compute"),
-        "storage" => head("⇅", "Disk &amp; network"),
-        _ => head("◈", "VPScope"),
+        "compute" => head("🧠", "CPU &amp; RAM"),
+        "storage" => head("💾", "Disk &amp; network"),
+        _ => head("📊", "Host overview"),
     };
     writeln!(
         out,
@@ -230,9 +323,9 @@ fn host_page(page: &str, s: &Sample) -> String {
 
 fn security_page(page: &str, s: &Security) -> String {
     let mut out = if page == "ssh" {
-        head("⚿", "SSH · last 24 hours")
+        head("🔑", "SSH logins · last 24 hours")
     } else {
-        head("⛨", "Fail2ban")
+        head("🛡", "Fail2ban")
     };
     if page == "ssh" {
         match &s.ssh {
@@ -342,7 +435,7 @@ pub fn render(page: &str, dir: &Path) -> String {
             let status = std::fs::read_to_string(dir.join("release.txt"))
                 .unwrap_or_else(|_| "Awaiting first release check".into());
             let mut out = format!(
-                "↑ <b>Release</b>\n\nRunning  <code>{}</code>\nUpstream  <code>origin/main</code>\n\n{}",
+                "📦 <b>Releases</b>\n\nRunning  <code>{}</code>\nUpstream  <code>origin/main</code>\n\n{}",
                 escape(&REV.chars().take(12).collect::<String>()),
                 escape(status.trim())
             );
@@ -367,6 +460,45 @@ mod tests {
     fn escapes_external_labels_and_removes_direction_controls() {
         assert_eq!(escape("<a&>\u{202e}\n"), "&lt;a&amp;&gt;");
     }
+    #[test]
+    fn every_screen_can_reach_the_menu_and_only_confirmation_can_install() {
+        for page in PAGES {
+            let layout = keyboard(page);
+            let mut routes = Vec::new();
+            for row in layout["inline_keyboard"].as_array().unwrap() {
+                let row = row.as_array().unwrap();
+                assert!((1..=2).contains(&row.len()));
+                for button in row {
+                    let route = button["callback_data"].as_str().unwrap();
+                    assert!(PAGES.contains(&route));
+                    routes.push(route);
+                }
+            }
+            assert!(routes.contains(&"menu"));
+            assert_eq!(routes.contains(&"apply"), page == "confirm");
+            if page == "menu" {
+                assert_eq!(
+                    routes,
+                    [
+                        "home", "compute", "storage", "ssh", "jails", "release", "menu"
+                    ]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn partial_data_is_labelled_in_the_menu() {
+        let security: Security = serde_json::from_value(json!({
+            "at":0, "ssh":{"Err":"no journal"}, "jails":{"Ok":{"web":null, "sshd":{"active":2,"bans":9,"failed":12,"sample":[]}}}
+        })).unwrap();
+        let card = menu_card(None, Some(&security));
+        assert!(card.contains("Waiting for the first host sample"));
+        assert!(card.contains("<b>SSH</b> · unavailable"));
+        assert!(card.contains("2 known bans · 1/2 jails reporting"));
+        assert!(card.contains("Stale sample"));
+    }
+
     #[test]
     fn meters_and_warmup_samples() {
         assert!(meter(100).contains("▰▰▰▰▰▰▰▰▰▰"));

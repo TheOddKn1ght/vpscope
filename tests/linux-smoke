@@ -59,14 +59,32 @@ write_updates '[
  {"update_id":3,"message":{"chat":{"id":17,"type":"private"},"from":{"id":17},"text":"/ssh"}},
  {"update_id":4,"message":{"chat":{"id":17,"type":"private"},"from":{"id":17},"text":"/jails"}},
  {"update_id":5,"message":{"chat":{"id":17,"type":"private"},"from":{"id":17},"text":"/update"}}]'
-has_responses() { [[ $(wc -l < "$tmp/responses") -ge 4 ]]; }
-poll has_responses
+has_responses() { [[ $(wc -l < "$tmp/responses") -ge "$1" ]]; }
+poll has_responses 4
 jq -se 'length == 4 and all(.[]; .chat_id == 17) and (.[0].text | contains("Root filesystem")) and (.[1].text | contains("SSH")) and (.[2].text | contains("Fail2ban")) and (.[3].reply_markup | tostring | contains("apply"))' "$tmp/responses"
+
+jq -e '.scope.chat_id == 17 and .commands[0].command == "menu"' "$tmp/setMyCommands"
+jq -e '.chat_id == 17 and .menu_button.type == "commands"' "$tmp/setChatMenuButton"
+write_updates '[
+ {"update_id":6,"message":{"chat":{"id":17,"type":"private"},"from":{"id":17},"text":"/menu"}},
+ {"update_id":7,"callback_query":{"id":"compute","data":"compute","from":{"id":17},"message":{"chat":{"id":17,"type":"private"},"message_id":55}}},
+ {"update_id":8,"callback_query":{"id":"back","data":"menu","from":{"id":17},"message":{"chat":{"id":17,"type":"private"},"message_id":55}}},
+ {"update_id":9,"callback_query":{"id":"refresh","data":"menu","from":{"id":17},"message":{"chat":{"id":17,"type":"private"},"message_id":55}}}]'
+poll has_responses 8
+jq -se '
+  .[4:] as $menu |
+  ($menu[0].method == "sendRichMessage") and
+  ($menu[0].reply_markup.inline_keyboard[0][0].style == "primary") and
+  ($menu[0].rich_message.html | contains("Root disk") and contains("Trends") and contains("Security snapshot")) and
+  ($menu[1].text | contains("CPU &amp; RAM")) and
+  (all($menu[1:][]; .method == "editMessageText" and .message_id == 55)) and
+  (all($menu[2:][]; .rich_message.html | contains("VPScope")))
+' "$tmp/responses"
 
 git -C "$author" commit -q --allow-empty -m 'Exercise a fast-forward update'
 git -C "$author" push -q origin HEAD:main
 good=$(git -C "$author" rev-parse HEAD)
-write_updates '[{"update_id":6,"callback_query":{"id":"fixture","data":"apply","from":{"id":17},"message":{"chat":{"id":17,"type":"private"},"message_id":55}}}]'
+write_updates '[{"update_id":10,"callback_query":{"id":"fixture","data":"apply","from":{"id":17},"message":{"chat":{"id":17,"type":"private"},"message_id":55}}}]'
 is_current() { [[ $(sudo cat /var/lib/vpscope/active) == "$good" ]]; }
 poll is_current
 [[ $(/usr/local/libexec/vpscope version) == "$good" ]]

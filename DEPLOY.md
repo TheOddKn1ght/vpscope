@@ -48,10 +48,11 @@ git clone -c core.sshCommand='ssh -i /root/.ssh/vpscope_deploy -o IdentitiesOnly
 /opt/vpscope/deploy/install
 ```
 
-Send `/status` to the bot. CPU percentages and network rates appear after the second sample, about 30 seconds later. Each button edits the same dashboard message. Only your numeric user ID in your own private chat can read statistics or request an update.
+Send `/start` to open the dashboard. Tap a resource or security button to inspect it. Use **‹ Main menu** to return, or choose `/menu` from Telegram’s **Menu** button beside the message field. CPU percentages and network rates appear after the second sample, about 30 seconds later. Each button edits the same dashboard message. Only your numeric user ID in your own private chat can read statistics or request an update.
 
 | Command | What it shows |
 | --- | --- |
+| `/menu` | Dashboard with usage meters, expandable trends, and a security snapshot |
 | `/status` | Host, uptime, vCPUs, CPU and RAM trends, load, root filesystem |
 | `/cpu` | Busiest cores, I/O wait, hypervisor steal, available RAM and swap |
 | `/io` | Root capacity and inode usage, interface rates and byte counters |
