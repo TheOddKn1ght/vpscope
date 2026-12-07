@@ -2,6 +2,8 @@
 
 Use a Debian or Ubuntu VPS with systemd, OpenSSH logging into journald, Git, curl, Docker Engine and the Docker Compose v2 plugin with `up --wait`. The bot runs as UID 65532 in Docker. Two systemd timers collect host data. Fail2ban statistics require the host’s `fail2ban-client status` command to work as root. The host needs outbound access to Telegram, GitHub, Docker Hub, Alpine package mirrors and crates.io. The bot uses Telegram long polling and needs no inbound port. Docker builds the Rust binary on the VPS during installation and updates.
 
+For a fresh VPS, install Docker Engine and its Compose plugin using the [Ubuntu instructions](https://docs.docker.com/engine/install/ubuntu/) or [Debian instructions](https://docs.docker.com/engine/install/debian/). Verify with `docker compose version` and `sudo docker info`.
+
 ## 1. Create your bot and get your account ID
 
 Create a bot with `/newbot` in [BotFather](https://t.me/BotFather). Keep its token private. Send a recognizable message to the new bot in a private chat. If you already know your numeric Telegram user ID, skip the lookup below.

@@ -36,7 +36,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
+            pass  # Recreating the bot container interrupts its outstanding poll.
 
 
 server = ThreadingHTTPServer((sys.argv[2], 443), Handler)

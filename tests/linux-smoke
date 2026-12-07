@@ -75,7 +75,7 @@ echo 'ENTRYPOINT ["/bin/false"]' >> "$author/Dockerfile"
 git -C "$author" commit -qam 'Exercise unhealthy release rollback'
 git -C "$author" push -q origin HEAD:main
 if sudo systemctl start vpscope-update.service; then echo 'Expected unhealthy release to fail.' >&2; exit 1; fi
-sudo rg -q "restored ${good:0:12}" "$sample/release.txt"
+[[ $(sudo cat "$sample/release.txt") == *"restored ${good:0:12}"* ]]
 is_current
 running=$(docker ps -q --filter label=com.docker.compose.project=vpscope)
 [[ $(docker inspect --format '{{.Config.Image}} {{.State.Health.Status}}' "$running") == "vpscope:$good healthy" ]]
